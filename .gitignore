@@ -165,3 +165,6 @@ superset/dashboards.zip
 # Superset bundle sinh ra từ build_dashboards.py
 superset/dashboards/
 superset/dashboards.zip
+
+# Tài liệu luận văn (giữ local, không đưa lên git)
+docs/
