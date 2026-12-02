@@ -144,6 +144,9 @@ button{font-family:inherit}
 .chip.down{background:#dff1e9;color:var(--down)}
 details{margin-top:9px;font-size:13.5px}
 summary{cursor:pointer;color:var(--pine);font-weight:500;font-size:13px}
+#p-details{margin:0 0 16px;font-size:inherit}
+#p-details>summary{padding:10px 12px;border-radius:10px;background:var(--sunken);color:var(--ink);font-size:14px;font-weight:600}
+#p-details[open]>summary{margin-bottom:14px}
 .why{display:grid;grid-template-columns:72px minmax(0,1fr) 40px;gap:4px 9px;align-items:center;margin-top:9px;max-width:440px;font-size:12.5px;color:var(--muted)}
 .bar{height:6px;border-radius:3px;background:var(--sunken);overflow:hidden}
 .bar i{display:block;height:100%;background:var(--pine);border-radius:3px}
@@ -208,7 +211,7 @@ footer{max-width:1200px;margin:auto;padding:0 24px 34px;font-size:12.5px;color:v
     <a href="#grading" data-tab="grading">Chấm nhãn</a>
     <a href="#pricing" data-tab="pricing">Dự đoán giá</a>
   </nav>
-  <div class="topbar-side"><span id="model"><i class="dot"></i>Đang tải model…</span><a href="/docs" target="_blank" rel="noopener">API</a></div>
+  <div class="topbar-side"><span id="model"><i class="dot"></i>Đang tải model…</span></div>
 </div></div>
 
 <div id="tab-discover">
@@ -283,7 +286,7 @@ footer{max-width:1200px;margin:auto;padding:0 24px 34px;font-size:12.5px;color:v
 <main id="tab-pricing" class="page hidden">
   <section class="panel">
     <h2>Dự đoán giá bán</h2>
-    <p class="page-lead" id="price-model">Đang tải model giá…</p>
+    <p class="page-lead" id="price-model">Nhập thông tin bất động sản, hoặc dán mã/link tin bán trên Nhà Tốt.</p>
     <form class="lookup on-light" id="p-lookup-form">
       <input id="p-lookup" autocomplete="off" aria-label="Mã tin bán, link tin hoặc tiêu đề" placeholder="Mã tin bán, link tin hoặc từ khóa tiêu đề">
       <button class="btn accent" id="p-lookup-go">Điền và dự đoán</button>
@@ -292,6 +295,8 @@ footer{max-width:1200px;margin:auto;padding:0 24px 34px;font-size:12.5px;color:v
     <div class="samples on-light" id="p-samples"></div>
     <div id="p-seed"></div>
     <div id="p-mode" class="mode" role="status" style="margin-bottom:16px"></div>
+    <details id="p-details" open>
+    <summary>Thông tin bất động sản</summary>
     <div class="form-grid" id="price-fields">
       <label>Loại bất động sản<select id="p-type"></select></label>
       <label>Loại hình chi tiết<select id="p-subtype"></select></label>
@@ -320,6 +325,7 @@ footer{max-width:1200px;margin:auto;padding:0 24px 34px;font-size:12.5px;color:v
       <label class="check"><input id="p-is_dilapidated" type="checkbox">Nhà nát</label>
       <label class="check"><input id="p-is_not_completed" type="checkbox">Chưa hoàn công</label>
     </div>
+    </details>
     <div class="row"><button class="btn" id="predict">Dự đoán giá</button></div>
     <div id="price-result"></div>
   </section>
@@ -783,7 +789,7 @@ function priceWards() {
   $('p-ward').innerHTML = opts(rows.map(w => [w.ward_id, w.ward || w.ward_id]), 'Không rõ');
 }
 async function priceForm() {
-  const [o, m] = await Promise.all([api('/price/options'), api('/price/model')]);
+  const o = await api('/price/options');
   priceOptions = o;
   $('p-type').innerHTML = opts(o.property_types.map(v => [v, v]));
   $('p-district').innerHTML = opts([...o.districts].sort((a, b) => String(a.district).localeCompare(String(b.district), 'vi')).map(d => [d.district_id, d.district || d.district_id]));
@@ -792,18 +798,16 @@ async function priceForm() {
   priceSubtypes();
   priceWards();
   updatePriceMode();
-  const mape = (m.test_metrics || {}).test_mape;
-  $('price-model').textContent = `Model giá v${m.version}` + (mape == null ? '' : ` · MAPE tập test: ${(mape*100).toFixed(1)}%`);
 }
 $('p-type').onchange = priceSubtypes;
 $('p-district').onchange = priceWards;
 
 // The price model only knows sale listings of the types and districts it was fitted on.
 function priceBlocker(x) {
-  if (x.transaction_type !== 'sale') return 'Đây là tin cho thuê. Model giá chỉ dự đoán giá bán.';
-  if (x.property_category === 'COMMERCIAL') return 'Model giá không hỗ trợ văn phòng, mặt bằng kinh doanh.';
-  if (priceOptions && !priceOptions.property_types.includes(x.property_type)) return 'Model giá không hỗ trợ loại bất động sản này.';
-  if (priceOptions && !priceOptions.districts.some(d => String(d.district_id) === x.district_id)) return 'Model giá chưa có dữ liệu cho quận/huyện của tin này.';
+  if (x.transaction_type !== 'sale') return 'Tin này là tin cho thuê, chỉ dự đoán được giá bán.';
+  if (x.property_category === 'COMMERCIAL') return 'Chưa hỗ trợ văn phòng, mặt bằng kinh doanh.';
+  if (priceOptions && !priceOptions.property_types.includes(x.property_type)) return 'Chưa hỗ trợ loại bất động sản này.';
+  if (priceOptions && !priceOptions.districts.some(d => String(d.district_id) === x.district_id)) return 'Chưa có dữ liệu cho quận/huyện này.';
   return '';
 }
 
@@ -811,9 +815,10 @@ function updatePriceMode() {
   const box = $('p-mode');
   const edited = priceSeed && priceEdited();
   box.className = 'mode' + (priceSeed ? (edited ? ' edited' : ' seeded') : '');
-  if (!priceSeed) box.innerHTML = '<strong>Nhập thủ công</strong>Tự điền form bên dưới, hoặc dán mã/link tin bán Nhà Tốt ở ô phía trên (kể cả tin chưa có trong dữ liệu).';
-  else if (!edited) box.innerHTML = '<strong>Đã điền theo tin gốc</strong>Ô màu xanh được tự điền. Ô trống là tin không có thông tin đó.';
-  else box.innerHTML = '<strong>Đã chỉnh so với tin gốc</strong>Dự đoán tới sẽ không so sánh với giá đăng. <button type="button" class="link-btn" id="p-reset">Khôi phục theo tin gốc</button>';
+  box.style.display = priceSeed ? '' : 'none';
+  if (!priceSeed) box.innerHTML = '';
+  else if (!edited) box.innerHTML = '<strong>Đã điền theo tin</strong>';
+  else box.innerHTML = '<strong>Đã chỉnh sửa</strong><button type="button" class="link-btn" id="p-reset">Khôi phục</button>';
   if ($('p-reset')) $('p-reset').onclick = () => { fillPrice(priceSeed); $('price-result').innerHTML = ''; };
   for (const id of PRICE_FIELDS) {
     if ($(id).type === 'checkbox') continue;
@@ -855,6 +860,8 @@ function fillPrice(x) {
   for (const key of PRICE_FLAGS) $('p-'+key).checked = Boolean(x[key]);
   priceSeed = x;
   priceSeedForm = priceValues();
+  // Filled from a listing: fold the form so the result sits right under the listing.
+  $('p-details').open = false;
   $('p-seed').innerHTML = seedHtml(x, '', 'on-light');
   updatePriceMode();
 }
@@ -895,7 +902,7 @@ async function priceSamples() {
   const sale = await api('/catalog?market=sale&limit=20');
   const items = sale.items.filter(x => !priceBlocker(x)).slice(0, 4);
   if (!items.length) return;
-  $('p-samples').innerHTML = '<span>Thử mã mẫu:</span>' + items.map(x => `<button type="button" class="chip-btn num" data-id="${esc(listingId(x))}">${esc(String(listingId(x)).slice(0, 12))}</button>`).join('');
+  $('p-samples').innerHTML = '<span>Ví dụ:</span>' + items.map(x => `<button type="button" class="chip-btn num" data-id="${esc(listingId(x))}">${esc(String(listingId(x)).slice(0, 12))}</button>`).join('');
   $('p-samples').querySelectorAll('button').forEach(b => {
     b.onclick = () => { $('p-lookup').value = b.dataset.id; $('p-lookup-form').requestSubmit(); };
   });
@@ -906,10 +913,8 @@ function versusHtml(predicted) {
   const pct = Math.round((predicted/priceSeed.price_vnd - 1)*100);
   return `<div class="versus num">
     <div><small>Giá đăng của tin</small><b>${esc(vnd(priceSeed.price_vnd))}</b></div>
-    <div><small>Dự đoán so với giá đăng</small><b class="${pct > 0 ? 'up' : pct < 0 ? 'down' : ''}">${pct > 0 ? '+' : pct < 0 ? '−' : ''}${Math.abs(pct)}%</b></div>
-  </div><small style="display:block;margin-top:8px">${priceSeed.live
-    ? 'Tin này vừa lấy từ Nhà Tốt, chưa có trong dữ liệu huấn luyện, nên độ chênh cho thấy sai số của model trên một tin mới.'
-    : 'Tin này có thể nằm trong dữ liệu huấn luyện, nên độ chênh của riêng tin này không đại diện cho sai số của model.'} Giá đăng cũng không phải giá giao dịch thực tế.</small>`;
+    <div><small>Chênh lệch</small><b class="${pct > 0 ? 'up' : pct < 0 ? 'down' : ''}">${pct > 0 ? '+' : pct < 0 ? '−' : ''}${Math.abs(pct)}%</b></div>
+  </div>`;
 }
 
 async function runPredict() {
@@ -926,7 +931,10 @@ async function runPredict() {
   if (ward && ward.latitude != null) { body.latitude = ward.latitude; body.longitude = ward.longitude; }
   for (const key of PRICE_FLAGS) body[key] = $('p-'+key).checked;
   const r = await api('/price/predict', body);
-  $('price-result').innerHTML = `<div class="estimate"><strong class="num">${esc(vnd(r.predicted_price_vnd))}</strong><div class="num">${esc(count(r.predicted_price_vnd))} ₫ · ${esc(vnd(r.predicted_price_per_m2_vnd))}/m²</div><small>Giá bán ước lượng từ model giá v${esc(r.model_version)}, không phải giá giao dịch thực tế.</small>${versusHtml(r.predicted_price_vnd)}</div>`;
+  const range = r.price_low_vnd != null
+    ? `<div class="num">Khoảng giá: <b>${esc(vnd(r.price_low_vnd))} – ${esc(vnd(r.price_high_vnd))}</b></div>`
+    : '';
+  $('price-result').innerHTML = `<div class="estimate"><strong class="num">${esc(vnd(r.predicted_price_vnd))}</strong><div class="num">${esc(count(r.predicted_price_vnd))} ₫ · ${esc(vnd(r.predicted_price_per_m2_vnd))}/m²</div>${range}${versusHtml(r.predicted_price_vnd)}</div>`;
   $('price-result').scrollIntoView({block:'nearest'});
 }
 action('predict', runPredict);

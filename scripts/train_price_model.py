@@ -17,6 +17,7 @@ both models.
 import argparse
 import json
 import os
+import sys
 import tempfile
 import time
 from datetime import datetime
@@ -47,20 +48,21 @@ MODEL_NAME = "price_model"
 CHAMPION_ALIAS = "champion"
 TARGET = "log_price_vnd"
 
-# XGBoost hyperparameters from the last full Optuna search (150 TPE trials,
-# notebooks/price_model_tuning.ipynb, 2026-11-18: valid MAPE 20.12% -> 19.54%,
-# test MAPE 19.57% -> 19.20%). Every run repeats the search (--tune-trials) with
-# this set as trial 0, so the chosen parameters are never worse than these.
+# XGBoost hyperparameters from the last full Optuna search (60 TPE trials,
+# notebooks/price_model_tuning.ipynb, 2026-11-26, Gold to 25/11: valid MAPE
+# 19.78% -> 19.18%, test MAPE 19.77% -> 19.38%). Every run repeats the search
+# (--tune-trials) with this set as trial 0, so the chosen parameters are never
+# worse than these.
 TUNED_PARAMS = {
-    "n_estimators": 1900,
-    "learning_rate": 0.0136,
+    "n_estimators": 2000,
+    "learning_rate": 0.0134,
     "max_depth": 10,
-    "min_child_weight": 5,
-    "subsample": 0.6859,
-    "colsample_bytree": 0.8407,
-    "reg_lambda": 0.1282,
-    "reg_alpha": 0.0236,
-    "gamma": 0.0073,
+    "min_child_weight": 3,
+    "subsample": 0.6945,
+    "colsample_bytree": 0.888,
+    "reg_lambda": 0.1512,
+    "reg_alpha": 0.1054,
+    "gamma": 0.003,
 }
 
 # Feature groups. The API builds its input frame from this same spec
@@ -215,6 +217,11 @@ def parse_args():
              "--tune-valid-fraction of the training rows; 0 reuses TUNED_PARAMS",
     )
     parser.add_argument("--tune-valid-fraction", type=float, default=0.2)
+    parser.add_argument(
+        "--interval-coverage", type=float, default=0.8,
+        help="Target coverage of the price range (split conformal, calibrated on "
+             "the newest --tune-valid-fraction of the training rows)",
+    )
     parser.add_argument(
         "--random-test-size", type=float, default=0.3,
         help="Also score every candidate on a random split of this size, "
@@ -544,6 +551,82 @@ def segment_report(test, predicted):
     )
 
 
+def calibrate_interval(train, x_train, y_train, params, valid_fraction, coverage):
+    """Split conformal prediction (Lei et al., 2018), one group per property_type.
+
+    A copy of the model is fitted on the older training rows only; its log
+    residuals on the newest valid_fraction (rows it never saw) give the lower
+    and upper quantile of the error. The deployed model learned from more rows,
+    so its errors are usually a little smaller and the range a little wide.
+    The test coverage reported next to it is what actually holds.
+    """
+    cutoff = train["posted_date"].quantile(1 - valid_fraction).normalize()
+    is_calib = (train["posted_date"] > cutoff).to_numpy()
+    log("calibration = newest {:.0%} of train: fit on {:,} rows, residuals on {:,}".format(
+        valid_fraction, int((~is_calib).sum()), int(is_calib.sum())))
+    model = build_candidates(params, quiet=True)["xgboost"]
+    model.fit(x_train[~is_calib], y_train[~is_calib])
+    residual = y_train[is_calib].to_numpy() - model.predict(x_train[is_calib])
+    types = train.loc[is_calib, "property_type"].to_numpy()
+    alpha = 1 - coverage
+
+    def bounds(r):
+        n = len(r)
+        # Finite-sample correction: the (n+1) rank keeps coverage >= target.
+        hi = min(1.0, np.ceil((n + 1) * (1 - alpha / 2)) / n)
+        lo = max(0.0, np.floor((n + 1) * (alpha / 2)) / n)
+        return {"low": float(np.quantile(r, lo)), "high": float(np.quantile(r, hi)), "rows": n}
+
+    interval = {
+        "method": "split conformal, per property_type, on log price",
+        "coverage": coverage,
+        "calibration_cutoff": str(cutoff.date()),
+        "default": bounds(residual),
+        "by_property_type": {
+            t: bounds(residual[types == t]) for t in sorted(set(types))
+            if (types == t).sum() >= 100
+        },
+    }
+    rows = [{"property_type": t, **b} for t, b in interval["by_property_type"].items()]
+    rows.append({"property_type": "(all)", **interval["default"]})
+    table = pd.DataFrame(rows).assign(
+        low_pct=lambda d: (np.exp(d["low"]) - 1) * 100,
+        high_pct=lambda d: (np.exp(d["high"]) - 1) * 100)
+    log_block("price range offsets ({:.0%} target coverage): price x exp(low) .. "
+              "price x exp(high)".format(coverage),
+              table[["property_type", "rows", "low_pct", "high_pct"]].round(1)
+              .to_string(index=False))
+    return interval
+
+
+def interval_bounds(interval, property_types):
+    """Lower and upper log offsets for each row's property_type."""
+    groups = interval["by_property_type"]
+    low = np.array([groups.get(t, interval["default"])["low"] for t in property_types])
+    high = np.array([groups.get(t, interval["default"])["high"] for t in property_types])
+    return low, high
+
+
+def interval_report(test, raw_pred, interval):
+    """Share of test prices inside the range, and how wide the range is."""
+    low, high = interval_bounds(interval, test["property_type"])
+    actual = np.log(test["price_vnd"].to_numpy())
+    inside = (actual >= raw_pred + low) & (actual <= raw_pred + high)
+    frame = pd.DataFrame({
+        "property_type": test["property_type"].to_numpy(),
+        "inside": inside,
+        # Width relative to the point prediction, e.g. 0.45 = range spans 45%.
+        "width": np.exp(high) - np.exp(low),
+    })
+    report = (frame.groupby("property_type")
+              .agg(rows=("inside", "size"), coverage=("inside", "mean"),
+                   width=("width", "mean"))
+              .reset_index())
+    total = {"test_interval_coverage": float(inside.mean()),
+             "test_interval_width": float(frame["width"].mean())}
+    return total, report
+
+
 def add_random_split_scores(comparison, candidates, df, test_size):
     """Refit fresh copies of every candidate on a random split and add its MAPE.
 
@@ -581,7 +664,13 @@ def champion_mape(client, x_test, y_test):
         return None, None
     log("downloading models:/{}@{} (v{}) from the registry".format(
         MODEL_NAME, CHAMPION_ALIAS, version.version))
+    ours = sys.modules["price_features"]
     model = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}@{CHAMPION_ALIAS}")
+    # load_model re-imports price_features from the champion's code/ folder.
+    # Put our module back, otherwise the new model's classes no longer match
+    # sys.modules and get pickled by value: Python bytecode that a different
+    # Python version (the API runs 3.11, training 3.9) cannot load.
+    sys.modules["price_features"] = ours
     log("scoring the champion on the same {:,} holdout rows".format(len(x_test)))
     predicted = np.exp(model.predict(x_test))
     return metrics(y_test, predicted, "champion")["champion_mape"], version.version
@@ -831,6 +920,18 @@ def main():
         segments = segment_report(test, test_pred)
         log_block("holdout error per property_type", segments.to_string(index=False))
 
+        log("price range: calibrate the residual quantiles, then check them on test")
+        interval = calibrate_interval(train, x_train, y_train, params,
+                                      args.tune_valid_fraction, args.interval_coverage)
+        interval_metrics, interval_segments = interval_report(test, raw_pred, interval)
+        mlflow.log_param("interval_coverage_target", args.interval_coverage)
+        mlflow.log_metrics(interval_metrics)
+        log("test coverage {:.1%} (target {:.0%}), mean width {:.1%} of the prediction".format(
+            interval_metrics["test_interval_coverage"], args.interval_coverage,
+            interval_metrics["test_interval_width"]))
+        log_block("price range on the holdout per property_type",
+                  interval_segments.round(3).to_string(index=False))
+
         log_step(8, "ARTIFACTS", "log the serving contract and reports to MLflow")
         with tempfile.TemporaryDirectory() as tmp:
             spec = {
@@ -862,6 +963,12 @@ def main():
                 os.path.join(tmp, "test_by_property_type.csv"), index=False)
             log("test_by_property_type.csv - {} segments".format(len(segments)))
             comparison.to_csv(os.path.join(tmp, "model_comparison.csv"), index=False)
+            with open(os.path.join(tmp, "price_interval.json"), "w", encoding="utf-8") as f:
+                json.dump(interval, f, ensure_ascii=False, indent=2)
+            log("price_interval.json       - log offsets per property_type; the "
+                "API turns them into a price range")
+            interval_segments.to_csv(
+                os.path.join(tmp, "test_interval_by_property_type.csv"), index=False)
             log("model_comparison.csv      - {} candidates, the table for the "
                 "report".format(len(comparison)))
             mlflow.log_artifacts(tmp)
@@ -872,6 +979,9 @@ def main():
             pipeline, artifact_path="model",
             registered_model_name=MODEL_NAME,
             input_example=x_test.head(3),
+            # Plain pickle stores classes by reference only, so the model loads
+            # on any Python version (and saving fails loudly if it cannot).
+            serialization_format="pickle",
             # The API unpickles PricePerM2Regressor/AreaPriceEncoder from here.
             code_paths=[os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                      "price_features.py")],

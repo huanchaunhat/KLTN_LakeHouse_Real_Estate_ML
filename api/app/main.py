@@ -64,6 +64,10 @@ class PropertyInput(BaseModel):
 class Prediction(BaseModel):
     predicted_price_vnd: float
     predicted_price_per_m2_vnd: float
+    # Price range from price_interval.json; None for models trained before it.
+    price_low_vnd: float | None = None
+    price_high_vnd: float | None = None
+    interval_coverage: float | None = None
     model_version: str
 
 
@@ -82,12 +86,18 @@ def load_champion():
     if os.path.exists(form_path):
         with open(form_path, encoding="utf-8") as f:
             form = json.load(f)
+    interval_path = os.path.join(artifacts, "price_interval.json")
+    interval = None
+    if os.path.exists(interval_path):
+        with open(interval_path, encoding="utf-8") as f:
+            interval = json.load(f)
     run = client.get_run(version.run_id)
     return {
         "model": model,
         "spec": spec,
         "districts": districts,
         "options": build_options(model, spec, districts, form),
+        "interval": interval,
         "version": version.version,
         "run_id": version.run_id,
         "metrics": {k: v for k, v in run.data.metrics.items() if k.startswith("test_")},
@@ -201,9 +211,20 @@ def predict(item: PropertyInput):
     if "model" not in _state:
         raise HTTPException(503, _state.get("error", "No model loaded"))
     frame = to_frame(item, _state["spec"], _state["districts"])
-    price = float(np.exp(_state["model"].predict(frame)[0]))
+    log_price = float(_state["model"].predict(frame)[0])
+    price = float(np.exp(log_price))
+    low = high = coverage = None
+    interval = _state.get("interval")
+    if interval:
+        bounds = interval["by_property_type"].get(item.property_type, interval["default"])
+        low = round(float(np.exp(log_price + bounds["low"])), -6)
+        high = round(float(np.exp(log_price + bounds["high"])), -6)
+        coverage = interval["coverage"]
     return Prediction(
         predicted_price_vnd=round(price, -6),
         predicted_price_per_m2_vnd=round(price / item.area_m2, -3),
+        price_low_vnd=low,
+        price_high_vnd=high,
+        interval_coverage=coverage,
         model_version=_state["version"],
     )
