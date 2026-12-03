@@ -10,12 +10,11 @@ instead of being clicked together by hand. UUIDs are derived from the names,
 so re-importing updates the existing objects in place.
 
 Five dashboards follow the five parts of the data-exploration chapter:
-1 "Tổng quan thị trường"      what is on the market, where (incl. a map).
+1 "Tổng quan thị trường"      what is on the market, where.
 2 "Mặt bằng giá"              price distributions, by type, district, ward, legal status, area.
 3 "Phân khúc và cơ cấu"       price segments by type and by district.
 4 "Biến động theo thời gian"  supply and price by POSTING week, supply vs price.
 5 "Chuyên sâu theo loại hình" what is specific to houses, apartments, land.
-Dashboard "Model": test-set error of the latest price model.
 """
 
 import json
@@ -66,10 +65,9 @@ DATASETS = {
         description="Các con số đầu dashboard tổng quan, một dòng.",
         sql=f"""
 SELECT
+    (SELECT count(*) FROM gold.fct_listing WHERE is_market_eligible)            AS so_tin,
     (SELECT count(*) FROM gold.fct_listing
-      WHERE is_market_eligible AND transaction_type = 'sale' AND is_active)      AS tin_ban_dang_rao,
-    (SELECT count(*) FROM gold.fct_listing
-      WHERE is_market_eligible AND transaction_type = 'rent' AND is_active)      AS tin_thue_dang_rao,
+      WHERE is_market_eligible AND transaction_type = 'sale')                   AS so_tin_ban,
     (SELECT count(*) FROM gold.fct_listing_event
       WHERE event_type = 'NEW' AND transaction_type = 'sale' AND is_market_eligible
         AND NOT is_initial_load
@@ -83,7 +81,7 @@ SELECT
     (SELECT to_date(min(snapshot_started_at)) FROM silver.int_crawl_snapshots)   AS tu_ngay,
     (SELECT to_date(max(snapshot_started_at)) FROM silver.int_crawl_snapshots)   AS den_ngay
 """,
-        columns={"tin_ban_dang_rao": "BIGINT", "tin_thue_dang_rao": "BIGINT", "tin_ban_moi_7_ngay": "BIGINT",
+        columns={"so_tin": "BIGINT", "so_tin_ban": "BIGINT", "tin_ban_moi_7_ngay": "BIGINT",
                  "median_gia_m2_nha_trieu": "DOUBLE", "median_gia_nha_ty": "DOUBLE",
                  "tin_ban_sach": "BIGINT", "so_lan_crawl": "BIGINT",
                  "tu_ngay": "DATE", "den_ngay": "DATE"},
@@ -148,29 +146,6 @@ HAVING count(*) >= 30
 """,
         columns={"quan": "STRING", "khu_vuc": "STRING", "loai_bds": "STRING", "so_tin": "BIGINT",
                  "median_gia_thue_trieu_thang": "DOUBLE"},
-    ),
-    "ov_ban_do_phuong": dict(
-        description="Tâm (trung bình toạ độ) của từng phường với số tin bán sạch và giá/m² trung vị, cho bản đồ.",
-        sql=f"""
-WITH t AS (
-    SELECT ward_id, ward, district, area_zone, property_type, latitude, longitude, price_per_m2
-    FROM gold.ml_price_features
-    WHERE {TYPES} AND latitude BETWEEN 10.3 AND 11.2 AND longitude BETWEEN 106.3 AND 107.1
-),
-c AS (SELECT ward_id, round(avg(latitude), 5) AS lat, round(avg(longitude), 5) AS lon FROM t GROUP BY ward_id)
-SELECT
-    t.ward                                                 AS phuong,
-    t.district                                             AS quan,
-    t.area_zone                                            AS khu_vuc,
-    t.property_type                                        AS loai_bds,
-    c.lat, c.lon,
-    count(*)                                               AS so_tin,
-    round(percentile_approx(t.price_per_m2, 0.5) / 1e6, 1) AS median_gia_m2_trieu
-FROM t JOIN c ON t.ward_id = c.ward_id
-GROUP BY 1, 2, 3, 4, 5, 6
-""",
-        columns={"phuong": "STRING", "quan": "STRING", "khu_vuc": "STRING", "loai_bds": "STRING",
-                 "lat": "DOUBLE", "lon": "DOUBLE", "so_tin": "BIGINT", "median_gia_m2_trieu": "DOUBLE"},
     ),
     "ov_phan_bo": dict(
         description="Từng tin bán đã làm sạch, để vẽ phân bố giá và diện tích.",
@@ -506,24 +481,6 @@ HAVING count(*) >= 30
         columns={"phuong": "STRING", "quan": "STRING", "khu_vuc": "STRING", "loai_bds": "STRING",
                  "so_tin": "BIGINT", "median_gia_m2_trieu": "DOUBLE"},
     ),
-    "pt_quan_dien_tich": dict(
-        description="Giá/m² trung vị theo quận × nhóm diện tích, từng loại hình.",
-        sql=f"""
-SELECT
-    district                                               AS quan,
-    property_type                                          AS loai_bds,
-    CASE WHEN area_m2 < 50 THEN '1. < 50 m²' WHEN area_m2 < 80 THEN '2. 50–80 m²'
-         WHEN area_m2 < 120 THEN '3. 80–120 m²' ELSE '4. ≥ 120 m²' END AS nhom_dien_tich,
-    count(*)                                               AS so_tin,
-    round(percentile_approx(price_per_m2, 0.5) / 1e6, 1)   AS median_gia_m2_trieu
-FROM gold.ml_price_features
-WHERE {TYPES} AND district <> 'Không rõ'
-GROUP BY 1, 2, 3
-HAVING count(*) >= 20
-""",
-        columns={"quan": "STRING", "loai_bds": "STRING", "nhom_dien_tich": "STRING", "so_tin": "BIGINT",
-                 "median_gia_m2_trieu": "DOUBLE"},
-    ),
 
     # ---- Phân tích: phân khúc giá ------------------------------------------
     "tk_phan_khuc": dict(
@@ -603,37 +560,6 @@ GROUP BY 1
                  "median_gia_m2_trieu": "DOUBLE", "p75_gia_m2_trieu": "DOUBLE", "median_gia_ty": "DOUBLE"},
     ),
 
-    # ---- Mô hình dự đoán giá -----------------------------------------------
-    "mh_sai_so": dict(
-        description="Sai số của phiên bản model mới nhất trên tập test (gold.ml_price_predictions), từng tin.",
-        sql="""
-SELECT
-    p.listing_key,
-    p.posted_date                          AS ngay_dang,
-    cast(date_trunc('week', p.posted_date) AS date) AS tuan_dang,
-    CASE WHEN p.price_vnd < 2e9 THEN '1. < 2 tỷ' WHEN p.price_vnd < 4e9 THEN '2. 2–4 tỷ'
-         WHEN p.price_vnd < 7e9 THEN '3. 4–7 tỷ' WHEN p.price_vnd < 12e9 THEN '4. 7–12 tỷ'
-         WHEN p.price_vnd < 25e9 THEN '5. 12–25 tỷ' ELSE '6. ≥ 25 tỷ' END AS phan_khuc,
-    p.district                             AS quan,
-    p.property_type                        AS loai_bds,
-    round(p.area_m2, 1)                    AS dien_tich_m2,
-    round(p.price_vnd / 1e9, 3)            AS gia_ty,
-    round(p.predicted_price_vnd / 1e9, 3)  AS gia_du_doan_ty,
-    round(p.abs_pct_error * 100, 2)        AS sai_so_pct,
-    CASE WHEN p.predicted_price_vnd > p.price_vnd THEN 'Dự đoán cao hơn' ELSE 'Dự đoán thấp hơn' END AS chieu_sai,
-    CASE WHEN p.abs_pct_error <= 0.10 THEN 1 ELSE 0 END AS trong_10pct,
-    CASE WHEN p.abs_pct_error <= 0.20 THEN 1 ELSE 0 END AS trong_20pct,
-    cast(p.model_version AS int)           AS phien_ban
-FROM gold.ml_price_predictions p
-WHERE p.split = 'test'
-  AND cast(p.model_version AS int) = (SELECT max(cast(model_version AS int)) FROM gold.ml_price_predictions)
-""",
-        columns={"listing_key": "STRING", "ngay_dang": "DATE", "tuan_dang": "DATE", "phan_khuc": "STRING",
-                 "quan": "STRING", "loai_bds": "STRING",
-                 "dien_tich_m2": "DOUBLE", "gia_ty": "DOUBLE", "gia_du_doan_ty": "DOUBLE", "sai_so_pct": "DOUBLE",
-                 "chieu_sai": "STRING", "trong_10pct": "BIGINT", "trong_20pct": "BIGINT", "phien_ban": "BIGINT"},
-        dttm="ngay_dang",
-    ),
 }
 
 
@@ -716,17 +642,6 @@ def line(name, dataset, x, metrics, series=None, filters=(), y_format="SMART_NUM
     return dict(name=name, dataset=dataset, viz_type=viz, params=params, description=description)
 
 
-def heatmap(name, dataset, x, y, sql, label, filters=(), fmt=".1f", description=None, normalize="heatmap"):
-    return dict(name=name, dataset=dataset, viz_type="heatmap", description=description, params={
-        **COMMON, "all_columns_x": x, "all_columns_y": y, "metric": metric(sql, label),
-        "adhoc_filters": [where(f) for f in filters], "row_limit": 10000,
-        "linear_color_scheme": "superset_seq_1", "xscale_interval": None, "yscale_interval": None,
-        "canvas_image_rendering": "pixelated", "normalize_across": normalize,
-        "left_margin": "auto", "bottom_margin": "auto", "y_axis_format": fmt,
-        "show_legend": True, "show_perc": False, "show_values": True,
-        "sort_x_axis": "alpha_asc", "sort_y_axis": "alpha_asc"})
-
-
 def histogram(name, dataset, column, bins=30, filters=(), x_label="", description=None):
     return dict(name=name, dataset=dataset, viz_type="histogram", description=description, params={
         **COMMON, "all_columns_x": [column], "adhoc_filters": [where(f) for f in filters],
@@ -749,19 +664,6 @@ def pie(name, dataset, dim, sql, label, filters=(), description=None):
         "show_labels_threshold": 3, "show_legend": True, "legendType": "plain", "legendOrientation": "top",
         "label_type": "percent", "show_labels": True, "labels_outside": False, "label_line": False,
         "outerRadius": 70, "donut": True, "innerRadius": 35, "show_total": True})
-
-
-def scatter_map(name, dataset, sql, label, description=None):
-    """deck.gl scatter: one circle per (lat, lon), radius = metric. Base map tiles need MAPBOX_API_KEY."""
-    return dict(name=name, dataset=dataset, viz_type="deck_scatter", description=description, params={
-        **COMMON, "spatial": {"type": "latlong", "latCol": "lat", "lonCol": "lon"},
-        "point_radius_fixed": {"type": "metric", "value": metric(sql, label)},
-        "point_unit": "square_m", "min_radius": 4, "max_radius": 60, "multiplier": 1,
-        "dimension": None, "color_picker": {"r": 0, "g": 122, "b": 135, "a": 0.6},
-        "viewport": {"latitude": 10.78, "longitude": 106.68, "zoom": 10.2, "bearing": 0, "pitch": 0},
-        "autozoom": False, "mapbox_style": "mapbox://styles/mapbox/light-v9",
-        "adhoc_filters": [], "row_limit": 5000, "filter_nulls": True, "legend_position": "tr",
-        "js_columns": [], "js_data_mutator": "", "js_tooltip": "", "js_onclick_href": ""})
 
 
 def mixed(name, dataset, x, metric_a, metric_b, series=None, filters=(), y_title_a="", y_title_b="",
@@ -794,8 +696,8 @@ def mixed(name, dataset, x, metric_a, metric_b, series=None, filters=(), y_title
 M = metric
 CHARTS = {
     # ---- Tổng quan: KPI ----------------------------------------------------
-    "kpi_ban": big_number("Tin đang rao bán", "ov_kpi", "MAX(tin_ban_dang_rao)", "Tin bán", "tin bán hợp lệ còn trên sàn"),
-    "kpi_thue": big_number("Tin đang cho thuê", "ov_kpi", "MAX(tin_thue_dang_rao)", "Tin thuê", "tin thuê hợp lệ còn trên sàn"),
+    "kpi_tin": big_number("Số tin đăng", "ov_kpi", "MAX(so_tin)", "Tin", "Số tin đăng"),
+    "kpi_ban": big_number("Số tin đăng bán", "ov_kpi", "MAX(so_tin_ban)", "Tin bán", "Số tin đăng bán"),
     "kpi_moi": big_number("Tin bán mới 7 ngày qua", "ov_kpi", "MAX(tin_ban_moi_7_ngay)", "Tin mới", "tính đến lần crawl gần nhất"),
     "kpi_gia": big_number("Giá/m² nhà ở trung vị", "ov_kpi", "MAX(median_gia_m2_nha_trieu)", "Triệu/m²", "triệu đồng/m², tin bán đã làm sạch", fmt=",.1f"),
     "kpi_gia_ty": big_number("Giá bán nhà ở trung vị", "ov_kpi", "MAX(median_gia_nha_ty)", "Tỷ đồng", "tỷ đồng, tin bán đã làm sạch", fmt=",.2f"),
@@ -882,9 +784,6 @@ CHARTS = {
                        [M("MAX(median_gia_m2_trieu)", "Triệu/m²")], horizontal=True, sort_by_metric=True,
                        row_limit=10, order_desc=False, y_format=",.1f", y_title="Triệu đồng/m²",
                        description="Theo loại hình đang chọn ở bộ lọc (mặc định nhà ở). Lọc Quận để xếp hạng phường trong quận."),
-    "quan_dien_tich": heatmap("Giá/m² theo quận × nhóm diện tích (triệu/m²)", "pt_quan_dien_tich",
-                              "nhom_dien_tich", "quan", "MAX(median_gia_m2_trieu)", "Triệu/m²",
-                              description="Đọc theo hàng: cùng một quận, nhà nhỏ có giá/m² cao hơn nhà lớn bao nhiêu."),
 
     # ---- Xu hướng theo ngày đăng tin ----------------------------------------
     "xh_gia": line("Giá đang tăng hay giảm: giá/m² trung vị theo tuần đăng tin", "xh_gia_tuan_dang", "tuan_dang",
@@ -912,9 +811,6 @@ CHARTS = {
                        description="Mỗi cột là số tin đăng trong tuần, chia theo loại hình (bán + cho thuê)."),
 
     # ---- Bổ sung cho cấu trúc 5 phần ----------------------------------------
-    "ban_do": scatter_map("Bản đồ nguồn cung: mỗi chấm là một phường, to theo số tin bán", "ov_ban_do_phuong",
-                          "SUM(so_tin)", "Số tin",
-                          description="Tâm phường = trung bình toạ độ các tin. Lọc Loại hình hoặc Quận để thu hẹp."),
     "dien_tich_gia": line("Giá bán trung vị theo nhóm diện tích (tỷ đồng)", "pt_dien_tich", "nhom_dien_tich",
                           [M("MAX(median_gia_ty)", "Tỷ đồng")], series="loai_bds", y_format=",.2f",
                           y_title="Tỷ đồng",
@@ -937,27 +833,6 @@ CHARTS = {
                       description="Cột: số tin bán sạch đăng trong tuần (trục trái). Đường: giá/m² trung vị của chúng (trục phải), "
                                   "mỗi loại hình một màu. Lọc một loại hình để đọc rõ: nhiều cung hơn có đi kèm giá thấp hơn không."),
 
-    # ---- Mô hình dự đoán giá -----------------------------------------------
-    "mh_mape": big_number("MAPE trên tập test", "mh_sai_so", "AVG(sai_so_pct)", "MAPE %", "sai số tuyệt đối trung bình, %", fmt=",.2f"),
-    "mh_mdape": big_number("Sai số trung vị", "mh_sai_so", "PERCENTILE_APPROX(sai_so_pct, 0.5)", "MdAPE %", "nửa số tin sai ít hơn mức này", fmt=",.2f"),
-    "mh_20": big_number("Tin sai số ≤ 20%", "mh_sai_so", "100 * AVG(trong_20pct)", "%", "% tin test", fmt=",.1f"),
-    "mh_10": big_number("Tin sai số ≤ 10%", "mh_sai_so", "100 * AVG(trong_10pct)", "%", "% tin test", fmt=",.1f"),
-    "mh_so_tin": big_number("Số tin test", "mh_sai_so", "COUNT(*)", "Tin", "20% tin mới nhất theo ngày đăng"),
-    "mh_phien_ban": big_number("Phiên bản model", "mh_sai_so", "MAX(phien_ban)", "v", "price_model trong MLflow", fmt=",d"),
-    "mh_loai": bar("Sai số theo loại hình", "mh_sai_so", "loai_bds",
-                   [M("AVG(sai_so_pct)", "MAPE %"), M("PERCENTILE_APPROX(sai_so_pct, 0.5)", "Sai số trung vị %")],
-                   y_format=",.1f", description="Đất sai nhiều nhất: lô lớn thường chỉ một phần là thổ cư, model không có thông tin này."),
-    "mh_chieu": bar("Model đoán cao hay thấp hơn giá rao?", "mh_sai_so", "loai_bds",
-                    [M("COUNT(*)", "Số tin")], series="chieu_sai", stack="Stack", y_title="Số tin",
-                    description="Cân bằng giữa hai chiều nghĩa là model không lệch hệ thống."),
-    "mh_quan": bar("Sai số theo quận (MAPE %)", "mh_sai_so", "quan",
-                   [M("AVG(sai_so_pct)", "MAPE %")], horizontal=True, sort_by_metric=True, y_format=",.1f"),
-    "mh_phan_bo": histogram("Phân bố sai số (%)", "mh_sai_so", "sai_so_pct", bins=40, filters=["sai_so_pct <= 100"], x_label="Sai số %"),
-    "mh_theo_tuan": line("Sai số theo tuần đăng tin", "mh_sai_so", "tuan_dang",
-                         [M("AVG(sai_so_pct)", "MAPE %")], series="loai_bds", y_format=",.1f",
-                         description="Sai số tăng dần theo thời gian là dấu hiệu model cần train lại (drift)."),
-    "mh_phan_khuc": bar("Sai số theo phân khúc giá", "mh_sai_so", "phan_khuc",
-                        [M("AVG(sai_so_pct)", "MAPE %")], series="loai_bds", y_format=",.1f", x_title="Phân khúc giá rao"),
 }
 
 
@@ -973,7 +848,7 @@ DASHBOARDS = {
     "tong_quan": dict(
         title="1. Tổng quan thị trường bất động sản",
         slug="tong-quan-thi-truong",
-        description="Thị trường có gì, bao nhiêu tin theo loại hình và mục đích, phân bố theo quận và trên bản đồ.",
+        description="Thị trường có gì, bao nhiêu tin theo loại hình và mục đích, phân bố theo quận.",
         filters=[("Loại hình", "loai_bds", "ov_tin_theo_loai_quan"),
                  ("Quận", "quan", "ov_tin_theo_loai_quan"),
                  ("Khu vực", "khu_vuc", "ov_tin_theo_loai_quan")],
@@ -981,15 +856,13 @@ DASHBOARDS = {
             [md("### 1. Tổng quan thị trường bất động sản TP.HCM\n"
                 "Nguồn: tầng Gold của lakehouse, dữ liệu Nhà Tốt, cập nhật sau mỗi lần crawl. "
                 "Bộ lọc **Loại hình**, **Quận**, **Khu vực** áp dụng cho các chart có cột tương ứng.", 12)],
-            [("kpi_ban", 2, 32), ("kpi_thue", 2, 32), ("kpi_moi", 2, 32), ("kpi_gia", 2, 32), ("kpi_gia_ty", 2, 32), ("kpi_sach", 2, 32)],
+            [("kpi_tin", 2, 32), ("kpi_ban", 2, 32), ("kpi_moi", 2, 32), ("kpi_gia", 2, 32), ("kpi_gia_ty", 2, 32), ("kpi_sach", 2, 32)],
             [md("#### 1.1. Cơ cấu loại hình bất động sản")],
             [("xh_co_cau", 12, 55)],
             [md("#### 1.2. Số lượng tin theo loại hình và mục đích")],
             [("co_cau", 12, 55)],
             [md("#### 1.3. Phân bố tin đăng theo quận")],
             [("theo_quan", 12, 65)],
-            [md("#### 1.4. Bản đồ phân bố nguồn cung")],
-            [("ban_do", 12, 90)],
         ],
     ),
     "mat_bang_gia": dict(
@@ -1000,9 +873,6 @@ DASHBOARDS = {
                  ("Quận", "quan", "ov_gia_ban_theo_quan"),
                  ("Khu vực", "khu_vuc", "ov_gia_ban_theo_quan")],
         rows=[
-            [md("### 2. Phân tích mặt bằng giá bất động sản\n"
-                "Giá tính trên tin bán đã làm sạch (`gold.ml_price_features`), đơn vị triệu đồng/m², dùng trung vị, "
-                "nhóm dưới 30 tin bị loại. Bộ lọc **Loại hình** mặc định là nhà ở; chọn thêm để so sánh.", 12)],
             [md("#### 2.1. Phân bố giá bán, giá/m² và diện tích")],
             [("pb_gia", 4, 45), ("pb_gia_m2", 4, 45), ("pb_dien_tich", 4, 45)],
             [md("#### 2.2. So sánh giá giữa các loại hình")],
@@ -1017,7 +887,6 @@ DASHBOARDS = {
             [("phap_ly", 12, 50)],
             [md("#### 2.7. Mối quan hệ giữa diện tích và giá bán")],
             [("dien_tich_gia", 6, 50), ("dien_tich", 6, 50)],
-            [("quan_dien_tich", 12, 70)],
         ],
     ),
     "phan_khuc": dict(
@@ -1028,8 +897,6 @@ DASHBOARDS = {
                  ("Quận", "quan", "tk_phan_khuc"),
                  ("Khu vực", "khu_vuc", "tk_phan_khuc")],
         rows=[
-            [md("### 3. Phân tích phân khúc và cơ cấu thị trường\n"
-                "Sáu phân khúc theo giá bán: dưới 2 tỷ, 2–4, 4–7, 7–12, 12–25 và từ 25 tỷ. Tin bán đã làm sạch.", 12)],
             [md("#### 3.1. Cơ cấu phân khúc giá theo loại hình")],
             [("phan_khuc_tin", 6, 55), ("xh_phan_khuc", 6, 55)],
             [md("#### 3.2. Cơ cấu phân khúc giá theo khu vực")],
@@ -1044,10 +911,6 @@ DASHBOARDS = {
                  ("Quận", "quan", "xh_tin_dang_tuan"),
                  ("Khu vực", "khu_vuc", "xh_tin_dang_tuan")],
         rows=[
-            [md("### 4. Phân tích biến động thị trường theo thời gian\n"
-                "Trục thời gian là **tuần người bán đăng tin** (`posted_at`), không phải ngày crawl. "
-                "Chỉ lấy các tuần trọn 7 ngày, bắt đầu không sớm hơn 14 ngày trước lần crawl đầu tiên, "
-                "vì tin đăng sớm hơn phần lớn đã bị gỡ trước khi hệ thống kịp thấy. Giá chỉ tính tin bán đã làm sạch.", 14)],
             [md("#### 4.1. Số lượng tin đăng mới theo tuần")],
             [("xh_so_tin", 12, 50)],
             [md("#### 4.2. Cơ cấu nguồn cung theo loại hình")],
@@ -1066,9 +929,6 @@ DASHBOARDS = {
                  ("Quận", "quan", "ov_gia_ban_theo_quan"),
                  ("Khu vực", "khu_vuc", "ov_gia_ban_theo_quan")],
         rows=[
-            [md("### 5. Phân tích chuyên sâu theo loại hình\n"
-                "Mở đầu là xếp hạng yếu tố theo eta² cho từng loại hình; sau đó đi vào đặc điểm riêng của nhà ở, căn hộ, đất. "
-                "Bộ lọc **Loại hình** mặc định là nhà ở, chỉ ảnh hưởng tới các chart dùng chung (eta², hướng nhà).", 12)],
             [("yeu_to", 12, 60)],
             [md("#### 5.1. Nhà ở")],
             [("so_tang", 6, 50), ("chieu_ngang", 6, 50)],
@@ -1080,26 +940,7 @@ DASHBOARDS = {
             [("loai_dat", 12, 55)],
         ],
     ),
-    "mo_hinh": dict(
-        title="Model dự đoán giá bán: sai số trên tập test",
-        slug="mo-hinh-du-doan-gia",
-        description="Phiên bản champion hiện tại sai bao nhiêu, sai ở đâu, và có lệch hệ thống hay trôi theo thời gian không.",
-        filters=[("Loại hình", "loai_bds", "mh_sai_so"),
-                 ("Quận", "quan", "mh_sai_so")],
-        rows=[
-            [md("### Model dự đoán giá bán\n"
-                "Mỗi lần train, pipeline chấm model trên **tập test = 20% tin mới nhất theo ngày đăng** (model chưa từng thấy) "
-                "và ghi từng dự đoán vào `gold.ml_price_predictions`. Dashboard này đọc phiên bản mới nhất. "
-                "Sai số = |giá dự đoán − giá rao| / giá rao. Giá rao tự nó có nhiễu (cùng một căn, hai người đăng hai giá), "
-                "nên sai số không thể về 0.", 14)],
-            [("mh_mape", 2, 32), ("mh_mdape", 2, 32), ("mh_20", 2, 32), ("mh_10", 2, 32), ("mh_so_tin", 2, 32), ("mh_phien_ban", 2, 32)],
-            [md("#### Sai ở đâu")],
-            [("mh_loai", 4, 50), ("mh_phan_khuc", 4, 50), ("mh_chieu", 4, 50)],
-            [("mh_quan", 7, 65), ("mh_phan_bo", 5, 65)],
-            [md("#### Có trôi theo thời gian không")],
-            [("mh_theo_tuan", 12, 50)],
-        ],
-    ),
+
 }
 
 
