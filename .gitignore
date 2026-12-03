@@ -135,10 +135,10 @@ mariadb/
 dbt_packages/
 .idea/
 psql/
-mysql/
+mysql/*
+!mysql/my.cnf
 
-.env
-*.env
+# .env được đưa vào git: chỉ chứa mật khẩu dev, thiếu nó thì không cài được
 .env.*
 
 # Chứa toàn bộ data của MinIO, MySQL, Postgres...

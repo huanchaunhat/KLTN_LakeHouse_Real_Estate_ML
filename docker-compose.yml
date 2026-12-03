@@ -236,10 +236,8 @@ services:
       AIRFLOW__WEBSERVER__SESSION_BACKEND: securecookie
       EXECUTOR: Local
     volumes:
-      - ./real_estate_data:/usr/local/airflow/real_estate_data
       - ./airflow/dags:/usr/local/airflow/dags
       - airflow_logs:/usr/local/airflow/logs
-      - ./airflow/plugins:/usr/local/airflow/plugins
       - ./airflow/config/airflow.cfg:/usr/local/airflow/airflow.cfg
       - ./airflow/jars:/usr/local/airflow/jars
       - ./scripts:/usr/local/airflow/scripts
@@ -248,7 +246,6 @@ services:
       - ./airflow/script/entrypoint.sh:/entrypoint.sh:ro
     ports:
       - "8088:8088"
-      - "8888:8888"
     command: webserver
     # UI only: 2 gunicorn workers, no tasks run here.
     mem_limit: 1g
@@ -283,10 +280,8 @@ services:
       AIRFLOW__WEBSERVER__SESSION_BACKEND: securecookie
       EXECUTOR: Local
     volumes:
-      - ./real_estate_data:/usr/local/airflow/real_estate_data
       - ./airflow/dags:/usr/local/airflow/dags
       - airflow_logs:/usr/local/airflow/logs
-      - ./airflow/plugins:/usr/local/airflow/plugins
       - ./airflow/config/airflow.cfg:/usr/local/airflow/airflow.cfg
       - ./airflow/jars:/usr/local/airflow/jars
       - ./scripts:/usr/local/airflow/scripts
@@ -356,42 +351,6 @@ services:
       - .env
     networks:
       - data_network
-
-  kafka:
-    image: bitnamilegacy/kafka:3.9.0
-    # Chưa có code nào dùng Kafka: không khởi động mặc định để tiết kiệm RAM.
-    # Bật bằng: docker compose --profile streaming up -d kafka
-    profiles: ["streaming"]
-    restart: unless-stopped
-    ports:
-      - "${KAFKA_HOST_PORT:-9094}:9094"
-    environment:
-      KAFKA_CFG_NODE_ID: 1
-      KAFKA_CFG_PROCESS_ROLES: broker,controller
-      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-
-      KAFKA_CFG_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
-      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:${KAFKA_HOST_PORT:-9094}
-      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
-      KAFKA_CFG_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
-
-      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "true"
-      ALLOW_PLAINTEXT_LISTENER: "yes"
-    volumes:
-      - kafka_data:/bitnami/kafka
-    networks:
-      - data_network
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1 || exit 1"
-        ]
-      interval: 10s
-      timeout: 10s
-      retries: 10
-      start_period: 30s
 
   postgres:
     image: postgres:16
@@ -521,7 +480,6 @@ services:
       - ./api:/workspace/api:ro
       - ./recommendation:/workspace/recommendation:ro
       - ./artifacts/recommendation/production:/state
-      - ./artifacts/recommendation/models/20261023_v1:/bootstrap:ro
     mem_limit: 3g
     cpus: 2
     networks:
@@ -537,5 +495,4 @@ volumes:
   minio_data:
   airflow_logs:
   superset_data:
-  kafka_data:
   postgres_data:

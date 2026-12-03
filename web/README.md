@@ -22,4 +22,3 @@ Sau khi bật Docker và các dịch vụ LakeHouse cần thiết, chạy từ t
 docker compose -p kltn up -d --no-deps recommendation-api recommendation-worker
 ```
 
-Chi tiết vận hành: [RECOMMENDATION_DEPLOYMENT.md](../docs/RECOMMENDATION_DEPLOYMENT.md). Chức năng tra cứu và dự đoán giá: [WEB_DEMO_TRA_CUU_VA_DU_DOAN_GIA.md](../docs/WEB_DEMO_TRA_CUU_VA_DU_DOAN_GIA.md). Kết nối với MLflow và API giá: [MLFLOW_VA_FASTAPI.md](../docs/MLFLOW_VA_FASTAPI.md).

@@ -1,272 +1,156 @@
-# LakeHouse Architecture For Real Estate Data
+# LakeHouse cho dữ liệu bất động sản TP.HCM
 
-## Tổng Quan Dự Án
+Hệ thống Lakehouse thu thập tin đăng bất động sản TP.HCM từ Nhà Tốt mỗi ngày, xử lý theo
+kiến trúc Medallion (Landing → Bronze → Silver → Gold), rồi dùng tầng Gold cho ba việc:
+dashboard phân tích trên Superset, mô hình dự đoán giá bán và mô hình gợi ý bất động sản.
 
-Hệ thống Lakehouse hoàn chỉnh để thu thập, xử lý và phân tích dữ liệu bất động sản từ Chợ Tốt, sử dụng kiến trúc **Medallion** (Bronze-Silver-Gold).
 
-## Chạy Bronze khi Docker có khoảng 8 GiB RAM
+## Luồng dữ liệu
 
-Chạy từ thư mục dự án:
+```
+Nhà Tốt API ──crawl──┐
+File CSV ────────────┴─> Landing (MinIO, JSON)
+                           │  Spark: load_bronze.py
+                           ▼
+                         Bronze (Delta)
+                           │  dbt: staging → silver
+                           ▼
+                         Silver: listing_current, listing_history, listing_quarantine
+                           │  dbt: intermediate → gold
+                           ▼
+                         Gold: dim_*, fct_listing*, agg_* , ml_*
+                           │
+       ┌───────────────────┼────────────────────────┐
+       ▼                   ▼                        ▼
+   Superset           Train giá (XGBoost)       Train gợi ý
+   (Spark Thrift)     → MLflow → FastAPI        → MLflow → API gợi ý + web demo
+```
+
+Dữ liệu nằm trên MinIO (`s3a://lakehouse/...`), bảng được đăng ký trong Hive Metastore,
+định dạng Delta Lake. Thiết kế bảng Gold (star schema): [dbt/STAR_SCHEMA_DESIGN.md](dbt/STAR_SCHEMA_DESIGN.md).
+
+## Công nghệ
+
+| Thành phần | Công nghệ |
+|---|---|
+| Điều phối | Apache Airflow |
+| Lưu trữ | MinIO (S3), Delta Lake |
+| Catalog | Hive Metastore (MySQL) |
+| Xử lý | Apache Spark 3.3, Spark Thrift Server |
+| Biến đổi | dbt (dbt-spark) |
+| Mô hình | scikit-learn, XGBoost, Optuna, MLflow |
+| Phục vụ | FastAPI |
+| Trực quan | Apache Superset |
+| Hạ tầng | Docker Compose |
+
+## Cấu trúc thư mục
+
+```
+airflow/           Dockerfile, cấu hình, DAG
+  dags/end_to_end_pipeline.py        crawl → Bronze → dbt; ingest CSV; train model giá
+  dags/train_recommendation_model.py train model gợi ý
+scripts/           crawl Nhà Tốt, nạp CSV, load Bronze, train model giá
+dbt/               models: staging, silver, intermediate, gold (dimensions, facts, marts, ml)
+recommendation/    code huấn luyện, đánh giá, đóng gói model gợi ý
+api/               FastAPI: dự đoán giá (api/app/main.py) và gợi ý (api/app/recommendation/)
+web/               giao diện demo gợi ý và dự đoán giá
+superset/          sinh 5 dashboard Superset từ code
+notebooks/         so sánh và tinh chỉnh model giá
+spark/, hive-metastore/, mysql/   cấu hình hạ tầng
+data/mau_tin_dang.csv             file CSV mẫu để nạp tay
+```
+
+## Pipeline trên Airflow
+
+| DAG | Lịch | Việc làm |
+|---|---|---|
+| `end_to_end_lakehouse_pipeline` | hằng ngày | crawl id → crawl chi tiết → load Bronze → dbt run/test Silver → dbt run/test Gold; Chủ nhật thêm OPTIMIZE/VACUUM Delta |
+| `ingest_csv_pipeline` | chạy tay | nạp một file CSV vào Landing rồi đi tiếp như trên. Trigger với config `{"csv_file": "<tên file>.csv"}` |
+| `train_price_model` | sau khi Gold qua test, chỉ thứ Hai (hoặc chạy tay) | train XGBoost trên `gold.ml_price_features`, ghi MLflow, gắn alias `champion` nếu tốt hơn bản cũ, reload FastAPI |
+| `train_recommendation_model` | sau khi Gold qua test | train, đăng ký và triển khai model gợi ý |
+
+
+## Yêu cầu môi trường
+
+| Hạng mục | Yêu cầu |
+|---|---|
+| Hệ điều hành | Linux x86_64, hoặc Windows 10/11 với WSL2 + Docker Desktop |
+| Docker | Docker Engine 24+ với Docker Compose v2 (lệnh `docker compose`, không phải `docker-compose` cũ) |
+| RAM | máy 16 GB; Docker được dùng ít nhất 8 GB. Cả hệ thống lúc chạy pipeline dùng khoảng 7 GB |
+| Ổ đĩa | trống ít nhất 25 GB: image khoảng 10 GB, phần còn lại cho dữ liệu MinIO, MySQL, Postgres |
+| Mạng | cần Internet để build image (tải từ Docker Hub, PyPI, Maven) và để crawl Nhà Tốt |
+| Công cụ trên máy | `git`, `wget`, `python3` và gói `python3-venv` (cho script dựng dashboard) |
+
+Trên Ubuntu cài các công cụ trên bằng:
 
 ```bash
-bash scripts/load_bronze.sh \
-  --crawl-date 2026-08-19 \
-  --run-id legacy_20260819_100631
+sudo apt install -y git wget python3 python3-venv
 ```
 
-Thêm `--validate-only` để chỉ đọc, chuẩn hóa và đếm, không ghi Delta/Hive.
-Wrapper dùng driver 768 MiB, một executor 512 MiB với một core, và tắt
-dynamic allocation. DAG Bronze dùng cùng ngân sách. Đây là mức khởi đầu cho
-máy phát triển, không phải bảo đảm mọi kích thước dữ liệu đều chạy được.
-Không chạy nhiều job Bronze đồng thời trên cấu hình này.
+Windows: clone repo **bên trong WSL2** (ví dụ `~/projects`), không clone vào ổ `C:` rồi
+mở từ WSL, và cấp đủ RAM cho WSL trong `.wslconfig`.
 
-Compose đặt MLflow mặc định một worker (`MLFLOW_WORKERS=1`) và tắt các tiến
-trình chạy job nền (`MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`) để giảm RAM
-nền. Tracking/registry vẫn được phục vụ; tính năng chạy job bất đồng bộ trên
-MLflow server sẽ không khả dụng. Nếu cần tính năng này, đặt biến trên thành
-`true` và tăng RAM Docker. Xem [cấu hình MLflow](https://mlflow.org/docs/latest/api_reference/python_api/mlflow.environment_variables.html).
-Sau khi cập nhật, áp dụng bằng
-`docker compose up -d --no-deps mlflow` (MLflow sẽ khởi động lại ngắn hạn).
-Có thể tăng `MLFLOW_WORKERS` khi cần phục vụ nhiều yêu cầu đồng thời và có
-đủ RAM; không dùng mức bốn worker cùng heap Spark 6 GiB trên Docker 8 GiB.
+Các cổng sau trên máy phải đang trống: 3307, 3308, 4040, 5001, 5433, 7077, 8000, 8081,
+8088, 8089, 8501, 9000, 9001, 9083, 10000. Kiểm tra nhanh: `ss -ltn`.
 
-Script giữ nguyên payload dạng struct cho dbt, deduplicate theo cùng khóa,
-đếm tổng/hợp lệ trong một aggregation và tái sử dụng dữ liệu qua `DISK_ONLY`.
-Cache được giải phóng kể cả khi job lỗi. Tám shuffle partitions ban đầu,
-AQE và batch cache 1.000 dòng giúp hạn chế overhead và áp lực RAM; cấu hình
-SQL truyền qua `spark-submit --conf` được ưu tiên hơn mặc định trong script.
+## Chạy trên máy mới
 
-Chỉ tăng `BRONZE_DRIVER_MEMORY` hoặc `BRONZE_EXECUTOR_MEMORY` khi Docker còn
-RAM trống. Heap JVM không bao gồm toàn bộ bộ nhớ tiến trình; cần chừa RAM cho
-MinIO, Hive, Airflow, MLflow và các dịch vụ khác. Nếu vẫn gặp OOM, tăng RAM
-Docker hoặc dừng dịch vụ không sử dụng trước khi tăng heap Spark.
 
-Kiểm chứng ngày 2026-09-19: Landing `legacy_20260819_100631` (7.883.491 byte,
-985 dòng) chạy qua chuẩn hóa, ghi Delta, đăng ký Hive và MERGE lần hai vào
-vùng thử riêng; vẫn 985 dòng, payload giữ nguyên, không tăng bộ đếm OOM trong
-lượt kiểm chứng cuối. Vùng thử đã được dọn. MLflow trả HTTP 200 cho health và
-tra cứu experiment, dùng khoảng 473 MiB sau khi tắt job nền. Kết quả này chưa
-phải benchmark cho các tập dữ liệu lớn hơn hoặc nhiều job đồng thời.
-
-## Kiến Trúc Hệ Thống
-
-![Sơ đồ kiến trúc hệ thống](.image/Kientruchethong.png)
-
-## Quy Trình Hoạt Động
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        DATA SOURCES                              │
-│                   Chợ Tốt API (Real Estate)                      │
-└────────────────────────┬────────────────────────────────────────┘
-                         │
-                         ↓
-┌─────────────────────────────────────────────────────────────────┐
-│                    INGESTION LAYER                               │
-│              Airflow DAG (Daily Schedule)                        │
-│              - Crawl API (Python)                                │
-│              - Save to MinIO (S3)                                │
-└────────────────────────┬────────────────────────────────────────┘
-                         │
-                         ↓
-┌─────────────────────────────────────────────────────────────────┐
-│                    BRONZE LAYER (Raw Data)                       │
-│              Storage: MinIO (S3-compatible)                      │
-│              Format: JSON Lines (.jsonl)                         │
-│              Location: s3a://lakehouse/bronze/json/              │
-│              Spark: Load → Delta Table                           │
-└────────────────────────┬────────────────────────────────────────┘
-                         │
-                         ↓
-┌─────────────────────────────────────────────────────────────────┐
-│                  SILVER LAYER (Clean Data)                       │
-│              Tool: dbt + Spark Thrift Server                     │
-│              Model: stg_properties                               │
-│              - Deduplication (keep latest)                       │
-│              - Parse numbers from text                           │
-│              - Normalize address                                 │
-│              - Data quality flag                                 │
-│              Format: Delta Table                                 │
-└────────────────────────┬────────────────────────────────────────┘
-                         │
-                         ↓
-┌─────────────────────────────────────────────────────────────────┐
-│                   GOLD LAYER (Analytics)                         │
-│              Tool: dbt Models                                    │
-│              Tables:                                             │
-│              - fct_properties (fact table)                       │
-│              - fct_daily_summary (aggregated)                    │
-│              - fct_data_quality_report (monitoring)              │
-│              Format: Delta Table                                 │
-└────────────────────────┬────────────────────────────────────────┘
-                         │
-                         ↓
-┌─────────────────────────────────────────────────────────────────┐
-│                   VISUALIZATION                                  │
-│              Apache Superset (Connect via Spark Thrift)          │
-│              - Dashboards                                        │
-│              - Ad-hoc queries                                    │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-## Tech Stack
-
-| Component          | Technology     | Purpose                        |
-| ------------------ | -------------- | ------------------------------ |
-| **Orchestration**  | Apache Airflow | Schedule & monitor pipelines   |
-| **Storage**        | MinIO (S3)     | Object storage for data lake   |
-| **Processing**     | Apache Spark   | Distributed data processing    |
-| **Catalog**        | Hive Metastore | Metadata management            |
-| **Transformation** | dbt            | SQL-based transformations      |
-| **Format**         | Delta Lake     | ACID transactions, time travel |
-| **Visualization**  | Apache Superset| BI dashboards                  |
-| **Container**      | Docker Compose | Infrastructure as code         |
-
-## Cấu Trúc Dự Án
-
-```
-.
-├── airflow/                    # Airflow configuration
-│   ├── dags/
-│   │   └── end_to_end_pipeline.py  # Main ELT pipeline
-│   ├── jars/                   # Spark dependencies
-│   └── config/
-├── dbt/                        # dbt project
-│   ├── models/
-│   │   ├── staging/            # Silver layer
-│   │   │   └── stg_properties.sql
-│   │   └── marts/              # Gold layer
-│   │       ├── fct_properties.sql
-│   │       ├── fct_daily_summary.sql
-│   │       └── fct_data_quality_report.sql
-│   └── DATA_QUALITY_GUIDE.md
-├── spark/                      # Spark configuration
-├── scripts/                    # Utility scripts
-│   └── load_bronze_to_table.py
-├── hive-metastore/            # Metastore config
-└── docker-compose.yml         # Infrastructure definition
-```
-
-## Khởi Động Hệ Thống
-
-### 1. Start Services
+**1. Chuẩn bị.**
+- File `.env` có sẵn trong repo, không cần sửa gì.
+  Giữ `COMPOSE_PROJECT_NAME=kltn`, vì các service gợi ý dùng image tên `kltn-fastapi`.
+- Tải jar AWS SDK (hơn 100 MB nên không đưa vào git), Airflow cần nó để chạy Spark:
 
 ```bash
-docker-compose up -d
+wget -P airflow/jars https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-bundle/1.12.262/aws-java-sdk-bundle-1.12.262.jar
 ```
 
-### 2. Kiểm Tra Services
+**2. Build và bật hệ thống.**
 
 ```bash
-# Airflow
-http://localhost:8088
-
-# Spark Master
-http://localhost:8081
-
-# MinIO Console
-http://localhost:9001
-
-# Apache Superset
-http://localhost:8089
+docker compose build     
+docker compose up -d
 ```
 
-### 3. Chạy Pipeline
+Phải `build` trước: `recommendation-api` và `recommendation-worker` dùng lại image của
+`fastapi`, không tự build. Airflow tự tạo user `admin/admin`, kết nối `spark_default` và
+pool `ml_training`.
+
+**3. Có dữ liệu.** Dữ liệu MinIO không theo git. Chọn một trong hai:
+- vào Airflow (http://localhost:8088). DAG mới tạo đều đang tạm dừng: bật
+  `end_to_end_lakehouse_pipeline` rồi trigger để crawl và dựng Bronze → Silver → Gold;
+- hoặc copy dữ liệu MinIO (và volume MySQL của Hive Metastore) từ máy cũ sang.
+
+**4. Train model.** Khi Gold xong, bật và trigger tay `train_price_model` và
+`train_recommendation_model` (DAG giá tự chạy chỉ vào thứ Hai). Trước khi có model,
+FastAPI và API gợi ý vẫn chạy nhưng báo lỗi khi gọi dự đoán.
+
+**5. Dashboard Superset** (lần đầu):
 
 ```bash
-# Create connection
-docker exec airflow-scheduler airflow connections add 'spark_default' \
-    --conn-type 'spark' \
-    --conn-host 'spark://spark-master' \
-    --conn-port '7077' \
-    --conn-extra '{"deploy-mode": "client"}' 2>&1 | tail -5
-
-# Trigger DAG manually
-docker exec airflow-webserver airflow dags trigger end_to_end_lakehouse_pipeline
-
-# Hoặc đợi schedule (daily)
+docker compose exec superset superset fab create-admin \
+  --username admin --password admin \
+  --firstname Admin --lastname User --email admin@example.com
+python3 -m venv .venv && .venv/bin/pip install pyyaml   # script tự dùng .venv nếu có
+bash superset/import_dashboards.sh
 ```
 
-## Data Flow
+Script dựng 5 dashboard (Tổng quan thị trường, Mặt bằng giá, Phân khúc và cơ cấu,
+Biến động theo thời gian, Chuyên sâu theo loại hình).
 
-### 1. **Bronze Layer** (Raw Ingestion)
+**6. Web demo** gợi ý và dự đoán giá: đã chạy cùng bước 2, mở http://localhost:8501.
+Xem thêm [web/README.md](web/README.md).
 
-- **Input**: Chợ Tốt API responses
-- **Process**: Crawl → Save to MinIO as JSONL
-- **Output**: `s3a://lakehouse/bronze/json/crawl_*.jsonl`
-- **Table**: `bronze.raw_properties`
+## Địa chỉ dịch vụ
 
-### 2. **Silver Layer** (Data Cleaning)
+| Dịch vụ | URL | Đăng nhập |
+|---|---|---|
+| Airflow | http://localhost:8088 | admin / admin |
+| Superset | http://localhost:8089 | admin / admin |
+| MLflow | http://localhost:5001 | |
+| FastAPI dự đoán giá | http://localhost:8000/docs | |
+| Web demo gợi ý | http://localhost:8501 | |
+| Spark Master | http://localhost:8081 | |
+| MinIO Console | http://localhost:9001 | theo `.env` |
+| Spark Thrift (JDBC) | `localhost:10000` | |
 
-- **Input**: `bronze.raw_properties`
-- **Process**:
-  - Deduplication (latest record per property_id)
-  - Parse numbers from Vietnamese text
-  - Normalize price (convert to billions VNĐ)
-  - Normalize address (proper case)
-  - Add data quality flags
-- **Output**: `silver.stg_properties`
-- **Key Improvements**:
-
-### 3. **Gold Layer** (Analytics Ready)
-
-- **Input**: `silver.stg_properties`
-- **Process**:
-  - Filter only VALID records
-  - Remove outliers
-  - Calculate metrics (price per m²)
-  - Aggregate summaries
-- **Output**:
-  - `gold.fct_properties` - Main fact table
-  - `gold.fct_daily_summary` - Daily aggregations
-  - `gold.fct_data_quality_report` - Quality monitoring
-
-## Visualization Layer - Apache Superset
-
-### Superset Connection Options
-
-**Spark Thrift Server**
-
-```yaml
-Connection Type: Apache Hive
-SQLAlchemy URI: hive://spark-thrift-server:10000?auth=NOSASL
-```
-
-### Quick Start with Superset
-
-```bash
-# 1. Start Superset
-docker-compose up -d superset
-
-# 2. Create admin user
-docker exec -it superset bash
-superset fab create-admin \
-    --username admin \
-    --firstname Admin \
-    --lastname User \
-    --email admin@superset.com \
-    --password admin
-exit
-
-3. Access UI
-Open: http://localhost:8089
-Login: admin / admin
-
-4. Add Hive database connection
-Settings > Database Connections > + Database
-Type: Apache Hive
-URI: hive://spark-thrift-server:10000?auth=NOSASL
-
-```
-
-## Contributors
-
-Data Engineering Team
-
-## License
-
-MIT License
-
----
-
-**Last Updated:** November 21, 2025
-**Version:** 2.0
