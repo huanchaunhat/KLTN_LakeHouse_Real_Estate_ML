@@ -4,6 +4,9 @@ Hệ thống Lakehouse thu thập tin đăng bất động sản TP.HCM từ Nh�
 kiến trúc Medallion (Landing → Bronze → Silver → Gold), rồi dùng tầng Gold cho ba việc:
 dashboard phân tích trên Superset, mô hình dự đoán giá bán và mô hình gợi ý bất động sản.
 
+## Kiến trúc hệ thống
+
+![Sơ đồ kiến trúc hệ thống LakeHouse](.image/kien_truc_he_thong.png)
 
 ## Luồng dữ liệu
 
