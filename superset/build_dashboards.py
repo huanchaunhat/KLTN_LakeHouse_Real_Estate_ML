@@ -559,6 +559,70 @@ GROUP BY 1
         columns={"loai_bds": "STRING", "so_tin": "BIGINT", "p25_gia_m2_trieu": "DOUBLE",
                  "median_gia_m2_trieu": "DOUBLE", "p75_gia_m2_trieu": "DOUBLE", "median_gia_ty": "DOUBLE"},
     ),
+    "xh_snapshot_tuan": dict(
+        description="Số tin bán đang rao theo tuần crawl và loại hình, đọc từ gold.fct_listing_snapshot + gold.dim_date.",
+        sql=f"""
+WITH weekly_dedup AS (
+    SELECT
+        cast(date_trunc('week', d.date_day) AS date) AS tuan_crawl,
+        f.listing_key,
+        pt.property_type AS loai_bds,
+        loc.district AS quan,
+        loc.area_zone AS khu_vuc,
+        row_number() OVER (
+            PARTITION BY f.listing_key, cast(date_trunc('week', d.date_day) AS date)
+            ORDER BY f.crawl_timestamp DESC, f.observation_id DESC
+        ) AS rn
+    FROM gold.fct_listing_snapshot f
+    JOIN gold.dim_date d           ON f.snapshot_date_key = d.date_key
+    JOIN gold.dim_property_type pt ON f.property_type_key = pt.property_type_key
+    JOIN gold.dim_location loc     ON f.location_key = loc.location_key
+    WHERE f.is_market_eligible
+      AND NOT f.is_price_outlier
+      AND f.transaction_type = 'sale'
+      AND pt.{TYPES}
+)
+SELECT
+    tuan_crawl,
+    loai_bds,
+    quan,
+    khu_vuc,
+    count(*) AS so_tin
+FROM weekly_dedup
+WHERE rn = 1
+GROUP BY 1, 2, 3, 4
+""",
+        columns={"tuan_crawl": "DATE", "loai_bds": "STRING", "quan": "STRING",
+                 "khu_vuc": "STRING", "so_tin": "BIGINT"},
+        dttm="tuan_crawl",
+    ),
+    "xh_su_kien_tuan": dict(
+        description="Số lượng sự kiện vòng đời tin đăng (Tin mới, Đổi giá, Tin gỡ) theo tuần, đọc từ gold.fct_listing_event.",
+        sql="""
+SELECT
+    cast(date_trunc('week', d.date_day) AS date) AS tuan_su_kien,
+    CASE e.event_type
+        WHEN 'NEW' THEN 'Tin mới'
+        WHEN 'PRICE_CHANGED' THEN 'Đổi giá'
+        WHEN 'REMOVED' THEN 'Tin gỡ'
+    END AS loai_su_kien,
+    pt.property_type AS loai_bds,
+    loc.district AS quan,
+    loc.area_zone AS khu_vuc,
+    count(distinct e.listing_key) AS so_tin
+FROM gold.fct_listing_event e
+JOIN gold.dim_date d           ON e.event_date_key = d.date_key
+JOIN gold.dim_property_type pt ON e.property_type_key = pt.property_type_key
+JOIN gold.dim_location loc     ON e.location_key = loc.location_key
+WHERE e.is_market_eligible
+  AND NOT e.is_initial_load
+  AND e.event_type IN ('NEW', 'PRICE_CHANGED', 'REMOVED')
+GROUP BY 1, 2, 3, 4, 5
+""",
+        columns={"tuan_su_kien": "DATE", "loai_su_kien": "STRING", "loai_bds": "STRING",
+                 "quan": "STRING", "khu_vuc": "STRING", "so_tin": "BIGINT"},
+        dttm="tuan_su_kien",
+    ),
 
 }
 
@@ -577,7 +641,7 @@ def where(sql):
             "filterOptionName": "filter_" + uid("f", sql)[:8]}
 
 
-TIME_COLS = {"tuan", "tuan_dang", "khoang_cach_km", "so_tang", "so_phong_ngu"}
+TIME_COLS = {"tuan", "tuan_dang", "tuan_crawl", "tuan_su_kien", "khoang_cach_km", "so_tang", "so_phong_ngu"}
 COMMON = {"color_scheme": "supersetColors", "extra_form_data": {}, "dashboards": []}
 
 
@@ -832,6 +896,13 @@ CHARTS = {
                       y_title_a="Số tin", y_title_b="Triệu đồng/m²", fmt_b=",.1f",
                       description="Cột: số tin bán sạch đăng trong tuần (trục trái). Đường: giá/m² trung vị của chúng (trục phải), "
                                   "mỗi loại hình một màu. Lọc một loại hình để đọc rõ: nhiều cung hơn có đi kèm giá thấp hơn không."),
+    "xh_snapshot_gia": line("Số tin bán đang rao theo tuần crawl (fct_listing_snapshot)", "xh_snapshot_tuan", "tuan_crawl",
+                            [M("SUM(so_tin)", "Số tin đang rao")], series="loai_bds", y_title="Số tin",
+                            description="Đếm mỗi tin 1 lần mỗi tuần crawl từ gold.fct_listing_snapshot."),
+    "xh_su_kien": bar("Sự kiện vòng đời tin đăng theo tuần (fct_listing_event)", "xh_su_kien_tuan", "tuan_su_kien",
+                      [M("SUM(so_tin)", "Số tin")], series="loai_su_kien", y_title="Số tin",
+                      legend_type="plain",
+                      description="Số tin mới, đổi giá và bị gỡ theo tuần từ gold.fct_listing_event (bỏ đợt nạp đầu)."),
 
 }
 
@@ -919,6 +990,8 @@ DASHBOARDS = {
             [("xh_gia", 12, 55)],
             [md("#### 4.4. Mối quan hệ giữa nguồn cung và giá")],
             [("cung_gia", 12, 55)],
+            [md("#### 4.5. Theo dõi theo tuần crawl và sự kiện vòng đời")],
+            [("xh_snapshot_gia", 6, 50), ("xh_su_kien", 6, 50)],
         ],
     ),
     "chuyen_sau": dict(
