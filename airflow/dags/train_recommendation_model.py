@@ -32,7 +32,7 @@ def retrain(run_id, **context):
 
 with DAG(
     dag_id='train_recommendation_model',
-    description='Gold validation → export → train → mechanical gates → Registry → FastAPI reload',
+    description='Gold validation -> export -> train -> mechanical gates -> Registry -> FastAPI reload',
     schedule=[Dataset('lakehouse://gold/ml_recommendation_features')],
     start_date=pendulum.datetime(2026, 10, 1, tz='Asia/Ho_Chi_Minh'),
     catchup=False,
