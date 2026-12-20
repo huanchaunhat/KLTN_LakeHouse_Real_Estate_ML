@@ -16,8 +16,29 @@ import sklearn
 from scipy.sparse import save_npz
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from .contract import (SCHEMA_VERSION, DEFAULT_WEIGHTS, prepare, eligible, utc,
+from .contract import (SCHEMA_VERSION, prepare, eligible, utc,
                        file_hash, key_hash)
+
+
+# Full-precision values from experiment_20261105/weight_search/locked_weights.json.
+TUNED_WEIGHTS = {
+    'sale': {
+        'text': 0.36476837577434496,
+        'price': 0.19437928564757223,
+        'area': 0.13757778449771552,
+        'location': 0.14403658516475795,
+        'structure': 0.030130448702631388,
+        'freshness': 0.12910752021297803,
+    },
+    'rent': {
+        'text': 0.35590453684601686,
+        'price': 0.16965049233499854,
+        'area': 0.13380509131446916,
+        'location': 0.29550358471742844,
+        'structure': 0.03275862920105698,
+        'freshness': 0.012377665586030005,
+    },
+}
 
 
 def train(input_path, output, *, dataset_version, as_of=None, max_age_days=90,
@@ -39,7 +60,7 @@ def train(input_path, output, *, dataset_version, as_of=None, max_age_days=90,
                     max_age_days=max_age_days, max_features=max_features, min_df=min_df,
                     python=platform.python_version(), sklearn=sklearn.__version__,
                     input_rows=len(df), eligible_rows=len(selected), markets={},
-                    weights={m: DEFAULT_WEIGHTS.copy() for m in ['sale', 'rent']},
+                    weights={market: weights.copy() for market, weights in TUNED_WEIGHTS.items()},
                     quality_status='not_evaluated_with_human_labels')
     try:
         for market in ['sale', 'rent']:
