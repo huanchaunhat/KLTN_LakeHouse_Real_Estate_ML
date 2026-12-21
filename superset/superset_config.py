@@ -14,6 +14,33 @@ MAPBOX_API_KEY = os.environ.get("MAPBOX_API_KEY", "")
 
 QUERY_TIMEOUT_SEC = 280
 
+# Palette mặc định cho biểu đồ phân loại (cột, line, pie…). Các màu đầu được
+# chọn để tách biệt rõ ràng, kể cả với người có suy giảm khả năng phân biệt màu.
+# Mã id này cũng được dùng trong superset/build_dashboards.py, nhờ vậy chỉ cần
+# chạy script import dashboard trên một máy mới, không phải chỉnh màu trong UI.
+EXTRA_CATEGORICAL_COLOR_SCHEMES = [
+    {
+        "id": "realEstateContrast",
+        "label": "Real Estate Contrast",
+        "description": "High-contrast, color-blind-friendly categorical palette",
+        "isDefault": True,
+        "colors": [
+            "#0072B2",  # blue
+            "#E69F00",  # orange
+            "#009E73",  # green
+            "#CC79A7",  # pink
+            "#D55E00",  # vermilion
+            "#56B4E9",  # sky blue
+            "#6A3D9A",  # purple
+            "#8C564B",  # brown
+            "#7F7F7F",  # grey
+            "#B8A000",  # dark yellow
+            "#17BECF",  # cyan
+            "#000000",  # black
+        ],
+    }
+]
+
 SQLLAB_TIMEOUT = QUERY_TIMEOUT_SEC
 SUPERSET_WEBSERVER_TIMEOUT = QUERY_TIMEOUT_SEC
 SQLLAB_VALIDATION_TIMEOUT = 60
