@@ -642,7 +642,31 @@ def where(sql):
 
 
 TIME_COLS = {"tuan", "tuan_dang", "tuan_crawl", "tuan_su_kien", "khoang_cach_km", "so_tang", "so_phong_ngu"}
-COMMON = {"color_scheme": "supersetColors", "extra_form_data": {}, "dashboards": []}
+# Keep exported charts on the palette registered in superset_config.py.  This
+# makes dashboard imports reproducible on a fresh Superset instance.
+COLOR_SCHEME = "realEstateContrast"
+from superset_config import EXTRA_CATEGORICAL_COLOR_SCHEMES  # noqa: E402  (same folder)
+
+COLOR_SCHEME_DOMAIN = next(s["colors"] for s in EXTRA_CATEGORICAL_COLOR_SCHEMES if s["id"] == COLOR_SCHEME)
+# Superset 3.0 hands out palette colors per label across the whole dashboard, so with
+# many labels the palette wraps and two series in one chart can share a color.  Pin
+# the recurring category labels to fixed colors (applied as dashboard label_colors):
+# the same category then has the same color on every chart.
+LABEL_COLORS = {
+    # loai_bds
+    "Nhà ở": "#0072B2", "Căn hộ/Chung cư": "#E69F00", "Đất": "#009E73",
+    "Phòng trọ": "#D55E00", "Văn phòng, Mặt bằng kinh doanh": "#6A3D9A",
+    # giao_dich
+    "Bán": "#0072B2", "Cho thuê": "#E69F00",
+    # phan_khuc: ordinal, light → dark as price goes up
+    "1. < 2 tỷ": "#A6DBA0", "2. 2–4 tỷ": "#5AAE61", "3. 4–7 tỷ": "#1B7837",
+    "4. 7–12 tỷ": "#56B4E9", "5. 12–25 tỷ": "#2166AC", "6. ≥ 25 tỷ": "#40004B",
+    # loai_su_kien
+    "Tin mới": "#009E73", "Đổi giá": "#E69F00", "Tin gỡ": "#D55E00",
+    # multi-metric charts
+    "P25": "#56B4E9", "Trung vị": "#0072B2", "P75": "#003F66",
+}
+COMMON = {"color_scheme": COLOR_SCHEME, "extra_form_data": {}, "dashboards": []}
 
 
 def big_number(name, dataset, sql, label, subheader, fmt="SMART_NUMBER", **extra):
@@ -863,9 +887,9 @@ CHARTS = {
                         [M("SUM(so_tin)", "Số tin")], series="phan_khuc", stack="Expand", y_format=".0%",
                         sort_series="name", legend_type="plain",
                         description="Mỗi cột là một loại hình, chia theo tỷ trọng từng phân khúc giá bán."),
-    "xh_co_cau": pie("Cơ cấu bất động sản trên thị trường (bán + cho thuê)", "xh_tin_dang_tuan", "loai_bds",
+    "xh_co_cau": pie("Cơ cấu bất động sản trên thị trường (bán + cho thuê)", "ov_tin_theo_loai_quan", "loai_bds",
                      "SUM(so_tin)", "Số tin",
-                     description="Tỷ trọng số tin đăng theo loại hình trong cùng khoảng thời gian với các chart theo tuần."),
+                     description="Tỷ trọng số tin đăng theo loại hình trên toàn bộ thị trường (bán + cho thuê)."),
     "xh_so_tin": line("Số tin đăng mới theo tuần đăng tin", "xh_tin_dang_tuan", "tuan_dang",
                       [M("SUM(so_tin)", "Số tin")], series="giao_dich", y_title="Số tin",
                       description="Đếm theo ngày người bán đăng tin, không theo ngày crawl."),
@@ -1096,8 +1120,9 @@ def dashboard_yaml(key, spec):
     return {
         "dashboard_title": spec["title"], "description": spec["description"], "css": "",
         "slug": spec["slug"], "uuid": uid("dashboard", key), "position": position,
-        "metadata": {"color_scheme": "supersetColors", "refresh_frequency": 0, "expanded_slices": {},
-                     "label_colors": {}, "timed_refresh_immune_slices": [], "cross_filters_enabled": True,
+        "metadata": {"color_scheme": COLOR_SCHEME, "color_scheme_domain": COLOR_SCHEME_DOMAIN,
+                     "refresh_frequency": 0, "expanded_slices": {},
+                     "label_colors": LABEL_COLORS, "timed_refresh_immune_slices": [], "cross_filters_enabled": True,
                      "default_filters": "{}", "native_filter_configuration": native_filters},
         "version": "1.0.0",
     }, chart_ids
