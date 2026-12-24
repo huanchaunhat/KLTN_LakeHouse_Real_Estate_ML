@@ -648,23 +648,44 @@ COLOR_SCHEME = "realEstateContrast"
 from superset_config import EXTRA_CATEGORICAL_COLOR_SCHEMES  # noqa: E402  (same folder)
 
 COLOR_SCHEME_DOMAIN = next(s["colors"] for s in EXTRA_CATEGORICAL_COLOR_SCHEMES if s["id"] == COLOR_SCHEME)
-# Superset 3.0 hands out palette colors per label across the whole dashboard, so with
-# many labels the palette wraps and two series in one chart can share a color.  Pin
-# the recurring category labels to fixed colors (applied as dashboard label_colors):
-# the same category then has the same color on every chart.
+# Superset 3.0 gives a label its palette color when the first chart using it renders.
+# Charts finish loading in a different order each time, so any label that is not
+# pinned here changes color on every reload.  Pin EVERY series label (dashboard
+# label_colors): group values, and the metric label / column name of charts without
+# a group.  main() checks the latter; group values come from the data, so add new
+# ones here by hand.
+BLUE, AMBER, TEAL, CRIMSON, PURPLE = COLOR_SCHEME_DOMAIN[:5]  # distinct in every pairing
+GREY = "#8A8A8A"
+LOAI_BDS_COLORS = {
+    "Nhà ở": BLUE, "Căn hộ/Chung cư": AMBER, "Đất": TEAL,
+    "Phòng trọ": CRIMSON, "Văn phòng, Mặt bằng kinh doanh": PURPLE,
+}
 LABEL_COLORS = {
-    # loai_bds
-    "Nhà ở": "#0072B2", "Căn hộ/Chung cư": "#E69F00", "Đất": "#009E73",
-    "Phòng trọ": "#D55E00", "Văn phòng, Mặt bằng kinh doanh": "#6A3D9A",
+    **LOAI_BDS_COLORS,
     # giao_dich
-    "Bán": "#0072B2", "Cho thuê": "#E69F00",
-    # phan_khuc: ordinal, light → dark as price goes up
-    "1. < 2 tỷ": "#A6DBA0", "2. 2–4 tỷ": "#5AAE61", "3. 4–7 tỷ": "#1B7837",
-    "4. 7–12 tỷ": "#56B4E9", "5. 12–25 tỷ": "#2166AC", "6. ≥ 25 tỷ": "#40004B",
+    "Bán": BLUE, "Cho thuê": AMBER,
+    # phan_khuc: always stacked in this order, neighbours are clearly different
+    "1. < 2 tỷ": "#F2A600", "2. 2–4 tỷ": "#D9480F", "3. 4–7 tỷ": "#E070B0",
+    "4. 7–12 tỷ": "#7A3CC8", "5. 12–25 tỷ": "#2F9BE0", "6. ≥ 25 tỷ": "#1A4F9C",
+    # nhom_dien_tich (chart so_tang)
+    "1. < 50 m²": AMBER, "2. 50–80 m²": TEAL, "3. 80–120 m²": BLUE, "4. ≥ 120 m²": CRIMSON,
+    # ban_giao
+    "Đã bàn giao": BLUE, "Chưa bàn giao": AMBER, "Không rõ": GREY,
+    # loai_dat
+    "Đất thổ cư": BLUE, "Đất nền dự án": AMBER, "Đất nông nghiệp": TEAL, "Đất công nghiệp": CRIMSON,
     # loai_su_kien
-    "Tin mới": "#009E73", "Đổi giá": "#E69F00", "Tin gỡ": "#D55E00",
+    "Tin mới": TEAL, "Đổi giá": AMBER, "Tin gỡ": CRIMSON,
     # multi-metric charts
-    "P25": "#56B4E9", "Trung vị": "#0072B2", "P75": "#003F66",
+    # soft yellow, blue, green: light to dark from P25 to P75
+    "P25": "#E0A93F", "Trung vị": "#5B8FD0", "P75": "#2F7D4F",
+    "So mọi nhà": AMBER, "So nhà cùng quận, cùng diện tích": BLUE,
+    # single-series charts: metric label, or column name for histograms
+    "Triệu/m²": BLUE, "Tỷ đồng": BLUE,
+    "gia_ty": BLUE, "gia_m2_trieu": BLUE, "dien_tich_m2": BLUE,
+    # mixed chart cung_gia: series can be named "<metric>, <group>", and Superset
+    # looks up the color of query B (the lines) with " (1)" appended to the name
+    **{f"{m}{k}{suffix}": c for k, c in LOAI_BDS_COLORS.items()
+       for m in ("", "Tin bán mới, ", "Giá/m², ") for suffix in ("", " (1)")},
 }
 COMMON = {"color_scheme": COLOR_SCHEME, "extra_form_data": {}, "dashboards": []}
 
@@ -910,7 +931,7 @@ CHARTS = {
                           [M("SUM(so_tin)", "Số tin")], series="phan_khuc", stack="Expand", horizontal=True,
                           sort_series="name", legend_type="plain",
                           filters=["quan <> 'Không rõ'"], y_format=".0%",
-                          description="Mỗi thanh là một quận, chia theo tỷ trọng từng phân khúc. Quận có phần tím/xanh đậm dài là quận bán tầm giá cao."),
+                          description="Mỗi thanh là một quận, chia theo tỷ trọng từng phân khúc. Quận có phần tím/xanh dương dài là quận bán tầm giá cao."),
     "xh_co_cau_tuan": bar("Cơ cấu nguồn cung theo loại hình từng tuần (% số tin)", "xh_tin_dang_tuan", "tuan_dang",
                           [M("SUM(so_tin)", "Số tin")], series="loai_bds", stack="Expand", y_format=".0%",
                           legend_type="plain",
@@ -1131,6 +1152,11 @@ def dashboard_yaml(key, spec):
 def main():
     for key, spec in CHARTS.items():
         assert spec["dataset"] in DATASETS, f"chart {key}: unknown dataset {spec['dataset']}"
+        p = spec["params"]
+        if spec["viz_type"] != "big_number_total" and not p.get("groupby"):
+            labels = p.get("all_columns_x") or [m["label"] for m in p["metrics"]]
+            missing = set(labels) - set(LABEL_COLORS)
+            assert not missing, f"chart {key}: pin a color in LABEL_COLORS for {missing}"
     used = {c for d in DASHBOARDS.values() for row in d["rows"] for c in
             [i[0] for i in row if i[0] != "MD"]}
     assert used == set(CHARTS), f"charts not placed: {set(CHARTS) - used}; unknown: {used - set(CHARTS)}"

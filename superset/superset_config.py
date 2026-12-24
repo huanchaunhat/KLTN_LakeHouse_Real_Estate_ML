@@ -25,18 +25,14 @@ EXTRA_CATEGORICAL_COLOR_SCHEMES = [
         "description": "High-contrast, color-blind-friendly categorical palette",
         "isDefault": True,
         "colors": [
-            "#0072B2",  # blue
-            "#E69F00",  # orange
-            "#009E73",  # green
-            "#CC79A7",  # pink
-            "#D55E00",  # vermilion
-            "#56B4E9",  # sky blue
+            "#257DE0",  # blue
+            "#F2A600",  # amber
+            "#00B894",  # teal
+            "#C2255C",  # crimson
             "#6A3D9A",  # purple
-            "#8C564B",  # brown
-            "#7F7F7F",  # grey
-            "#B8A000",  # dark yellow
-            "#17BECF",  # cyan
-            "#000000",  # black
+            "#F47230",  # orange
+            "#008A17",  # green
+            "#EE7FAC",  # pink
         ],
     }
 ]
