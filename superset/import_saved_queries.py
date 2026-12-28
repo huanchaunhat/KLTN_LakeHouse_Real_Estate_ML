@@ -42,7 +42,9 @@ def read_queries(path):
             "label": f"[{code}] {title.strip()}",
             "description": " ".join(notes),
             "schema": schema.group(1) if schema else "gold",
-            "sql": body.strip(),
+            "sql": "\n".join(
+                line for line in body.splitlines() if not line.startswith("--")
+            ).strip(),
         }
     if not queries:
         sys.exit(f"Không tìm thấy câu nào dạng '-- A1. ...' trong {path}")
